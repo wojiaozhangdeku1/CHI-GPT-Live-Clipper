@@ -27,6 +27,7 @@ def item(text,on):
 class Studio(QMainWindow):
     def __init__(self):
         super().__init__()
+        # CHI-GPT-Live-Clipper uses a localized desktop title.
         self.setWindowTitle('CHI 直播切片')
         self.resize(1210,790);self.setMinimumSize(970,615)
         self.setAcceptDrops(True)

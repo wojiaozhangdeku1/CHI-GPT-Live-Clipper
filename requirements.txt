@@ -1,3 +1,4 @@
+# CHI-GPT-Live-Clipper | Python 3.12 x64
 numpy==2.6.0
 PySide6==6.9.3
 sherpa-onnx==2.0.4

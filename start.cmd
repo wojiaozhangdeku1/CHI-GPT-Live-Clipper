@@ -1,4 +1,5 @@
 @echo off
+title CHI-GPT-Live-Clipper
 cd /d "%~dp0"
 if not exist ".venv\Scripts\python.exe" (
   echo Run setup.cmd first.

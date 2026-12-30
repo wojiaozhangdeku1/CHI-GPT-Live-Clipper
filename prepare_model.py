@@ -1,4 +1,4 @@
-"""Install only the two verified SenseVoice model files and upstream notices."""
+"""Install the verified SenseVoice model and notices for CHI-GPT-Live-Clipper."""
 from pathlib import Path
 import hashlib
 import shutil
