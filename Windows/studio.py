@@ -27,7 +27,6 @@ def item(text,on):
 class Studio(QMainWindow):
     def __init__(self):
         super().__init__()
-        # CHI-GPT-Live-Clipper uses a localized desktop title.
         self.setWindowTitle('CHI 直播切片')
         self.resize(1210,790);self.setMinimumSize(970,615)
         self.setAcceptDrops(True)
@@ -36,9 +35,16 @@ class Studio(QMainWindow):
         h=QLabel('CHI 直播切片');h.setObjectName('title')
         self.status=QLabel('离线工作台   ·   拖入一条直播录像开始')
         self.open=btn('导入录像',self.pick)
-        self.scan=btn('开始粗剪',self.start,True)
-        self.auto=QCheckBox('分析后自动导出')
+        self.scan=btn('传统粗剪',self.start)
+        self.auto=QCheckBox('粗剪后自动导出')
         line(v,h,self.status,None,self.open,self.auto,self.scan)
+        self.catalog_btn=btn('① 截图选品',self.make_page,True)
+        self.codes=QLineEdit()
+        self.codes.setPlaceholderText('粘贴选品页复制的编号，或输入 002、003')
+        self.finish_btn=btn('② 按编号精剪',self.finish_selected,True)
+        self.codes.returnPressed.connect(self.finish_selected)
+        self.fix_btn=btn('单条补剪',self.fix_one)
+        line(v,self.catalog_btn,self.codes,self.finish_btn,self.fix_btn)
         self.bar=QProgressBar();self.bar.setMaximumHeight(4);self.bar.setTextVisible(False)
         v.addWidget(self.bar)
         split=QSplitter();v.addWidget(split,1)
@@ -83,12 +89,12 @@ class Studio(QMainWindow):
         self.tip.setWordWrap(True);r.addWidget(self.tip)
         line(r,btn('保存选句',self.persist),btn('移除静音镜头',self.unsilent))
         split.setSizes([286,382,436])
-        self.folder=APP/'本地粗剪'
+        self.folder=APP/'本地切片'
         self.latest=None
-        self.logline=QLabel('本地识别   /   过滤价格   /   保留原声   /   不加字幕和音乐')
+        self.logline=QLabel('截图选品只生成图片页。按编号精剪加字幕和可选配乐。中间三栏为传统粗剪工具。')
         v.addWidget(self.logline)
         self.dest=QPushButton('输出到  '+self.folder.name);self.dest.clicked.connect(self.folderpick)
-        self.export=btn('导出所选',self.render,True)
+        self.export=btn('导出原声粗剪',self.render,True)
         self.review=btn('生成复核资料',self.pack)
         line(v,self.dest,btn('打开结果',self.browse),btn('用 OKut 编辑',self.edit),None,self.review,btn('载入复核',self.import_review),self.export)
         self.task=QProcess(self);self.task.setProcessChannelMode(QProcess.MergedChannels)
@@ -120,25 +126,49 @@ class Studio(QMainWindow):
         if self.data:self.persist()
         self.screen.clear()
         self.player.stop();self.queue=[];self.stopat=0;self.sound.setMuted(False)
-        self.v=v.resolve();self.p=cache(self.v);self.latest=None
+        self.codes.clear();self.v=v.resolve();self.p=cache(self.v);self.latest=None
         self.status.setText(v.name[:28]);self.status.setToolTip(str(v))
         self.pending=True
         self.player.setSource(QUrl.fromLocalFile(str(self.v)))
         self.data=[];self.rows=[];self.idx=-1;self.list.clear();self.words.clear();self.title.clear()
         self.count.setText('01    商品候选');self.lock(False)
-        self.logline.setText('已导入录像，点击开始粗剪。首次分析时间取决于片长。')
+        self.logline.setText('点击截图选品。已有选品页时直接粘贴编号即可。')
         if (self.p/'candidates.json').exists():self.restore()
     def lock(self,b):
         self.busy=b
         for w in [self.open,self.auto,self.dest,self.list,self.title,self.words]:w.setEnabled(not b)
         self.scan.setEnabled(not b and self.v is not None)
-        self.scan.setText('重新分析' if self.data else '开始粗剪')
+        self.scan.setText('重新粗剪' if self.data else '传统粗剪')
+        for control in [self.codes,self.catalog_btn,self.finish_btn,self.fix_btn]:
+            control.setEnabled(not b and self.v is not None)
         for w in [self.export,self.review]:w.setEnabled(not b and bool(self.data))
         self.bar.setRange(0,0 if b else 100);self.bar.setValue(0 if b else 100)
+    def make_page(self):
+        if self.busy or not self.v:return
+        self.latest=self.folder/(self.v.stem[:42]+'_'+self.p.name[:8])
+        self.run('page',self.latest)
+    def fix_one(self):
+        if self.busy or not self.v:return
+        path,_=QFileDialog.getOpenFileName(self,'选择已复核的单条选句',str(self.latest or self.folder),'复核选句 (*.json)')
+        if not path:return
+        self.latest=self.folder/(self.v.stem[:42]+'_'+self.p.name[:8])/('补剪_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
+        self.run('review',self.latest,path)
+    def finish_selected(self):
+        if self.busy or not self.v:return
+        from catalog import selection
+        idx=self.p/'catalog.json'
+        if not idx.exists():return self.msg('请先生成这条录像的截图选品页。')
+        try:selection(read(idx),self.codes.text())
+        except ValueError as ex:return self.msg(str(ex))
+        self.latest=self.folder/(self.v.stem[:42]+'_'+self.p.name[:8])/('精剪_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
+        self.run('finish',self.latest,self.codes.text().strip())
     def run(self,mode,*args):
         self.halt();self.mode=mode;self.logtext='';self.lock(True)
         self.logline.setText('本地分析中…' if mode=='scan' else '正在准备导出…')
-        self.task.start(str(Path(sys.executable).with_name('python.exe')),['-X','utf8','-u',str(APP/'Windows/jobs.py'),mode,str(self.v),*map(str,args)])
+        script='direct.py' if mode in ('page','finish','review') else 'jobs.py'
+        if mode=='page':self.logline.setText('正在本地提取特写，只生成选品页…')
+        if mode=='finish':self.logline.setText('正在本地识别选中商品并制作字幕和音乐…')
+        self.task.start(str(Path(sys.executable).with_name('python.exe')),['-X','utf8','-u',str(APP/'Windows'/script),mode,str(self.v),*map(str,args)])
     def start(self):
         if self.data:self.persist()
         self.run('scan')
@@ -151,6 +181,10 @@ class Studio(QMainWindow):
     def done(self,code,*_):
         self.output();self.lock(False)
         if code:return self.msg('任务失败，请检查文件和磁盘空间。\n'+self.logtext[-750:])
+        if self.mode in ('page','finish','review'):
+            target=self.latest/'截图选品.html' if self.mode=='page' else self.latest
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+            return
         if self.mode=='scan':
             self.restore()
             if self.auto.isChecked() and self.data:self.render()
@@ -324,4 +358,3 @@ if __name__=='__main__':
     gui=Studio();gui.show()
     if len(sys.argv)>1:gui.load(Path(sys.argv[1]))
     sys.exit(app.exec())
-

@@ -26,3 +26,11 @@ __pycache__/
 *.pem
 .vscode/
 .idea/
+
+/本地切片/
+/preset/fonts/
+*.otf
+*.ttf
+*.ttc
+*.m4a
+!/preset/珠宝词库.json
