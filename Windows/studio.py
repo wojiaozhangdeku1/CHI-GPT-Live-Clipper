@@ -27,17 +27,18 @@ def item(text,on):
 class Studio(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('CHI 直播切片')
+        self.setWindowTitle('CHI 直播切片 2.5')
         self.resize(1210,790);self.setMinimumSize(970,615)
         self.setAcceptDrops(True)
         w=QWidget();self.setCentralWidget(w);v=QVBoxLayout(w)
         v.setContentsMargins(18,15,18,15);v.setSpacing(11)
-        h=QLabel('CHI 直播切片');h.setObjectName('title')
-        self.status=QLabel('离线工作台   ·   拖入一条直播录像开始')
+        h=QLabel('CHI 直播切片 2.5');h.setObjectName('title')
+        self.status=QLabel('拖入拍摄文件夹或单条录像')
         self.open=btn('导入录像',self.pick)
         self.scan=btn('传统粗剪',self.start)
         self.auto=QCheckBox('粗剪后自动导出')
-        line(v,h,self.status,None,self.open,self.auto,self.scan)
+        self.folder_btn=btn('文件夹口播',self.folder_mode,True)
+        line(v,h,self.status,None,self.folder_btn,self.open,self.auto,self.scan)
         self.catalog_btn=btn('① 截图选品',self.make_page,True)
         self.codes=QLineEdit()
         self.codes.setPlaceholderText('粘贴选品页复制的编号，或输入 002、003')
@@ -45,6 +46,33 @@ class Studio(QMainWindow):
         self.codes.returnPressed.connect(self.finish_selected)
         self.fix_btn=btn('单条补剪',self.fix_one)
         line(v,self.catalog_btn,self.codes,self.finish_btn,self.fix_btn)
+        self.formats=QComboBox()
+        for label,key in [('仅剪映草稿','draft'),('草稿 + MP4','both'),('仅 MP4','mp4')]:
+            self.formats.addItem(label,key)
+        self.multi=QCheckBox('多时间线')
+        self.multi.setChecked(True)
+        self.multi.setToolTip('同批多条合并为一个剪映工程。取消勾选则每条单独建草稿。')
+        self.merge_btn=btn('合并已有草稿',self.merge_drafts)
+        self.with_title=QCheckBox('加 3 秒商品标题')
+        self.draft_dir=QLineEdit()
+        base=Path(os.environ.get('LOCALAPPDATA',''))/'JianyingPro/User Data/Projects/com.lveditor.draft'
+        self.prefs=APP/'cache'/'draft-settings.json'
+        initial=str(base) if base.is_dir() else ''
+        try:
+            initial=read(self.prefs).get('directory',initial)
+        except (OSError,ValueError,AttributeError):pass
+        self.draft_dir.setText(initial)
+        self.draft_dir.setToolTip('请与剪映设置中的草稿保存目录保持一致。原录像和配乐请保留在原位置。')
+        self.draft_dir.setPlaceholderText('留空则保存到本次输出文件夹下的「剪映草稿」')
+        self.draft_dir.setClearButtonEnabled(True)
+        self.choose_dir=btn('选择草稿目录',self.choose_draft)
+        self.formats.currentIndexChanged.connect(lambda *_:self.lock(self.busy))
+        line(v,QLabel('导出格式'),self.formats,self.multi,self.with_title,self.draft_dir,self.choose_dir,self.merge_btn)
+        from captions25 import STYLES
+        self.substyle=QComboBox();self.substyle.addItems([*STYLES,'原版'])
+        self.points=QCheckBox('独立卖点');self.points.setChecked(True)
+        self.substyle.currentTextChanged.connect(lambda s:self.points.setEnabled(s!='原版' and not self.busy))
+        line(v,QLabel('单条字幕'),self.substyle,self.points,QLabel('精剪可选样式，原声粗剪仅在草稿中加字幕。'),None)
         self.bar=QProgressBar();self.bar.setMaximumHeight(4);self.bar.setTextVisible(False)
         v.addWidget(self.bar)
         split=QSplitter();v.addWidget(split,1)
@@ -91,7 +119,7 @@ class Studio(QMainWindow):
         split.setSizes([286,382,436])
         self.folder=APP/'本地切片'
         self.latest=None
-        self.logline=QLabel('截图选品只生成图片页。按编号精剪加字幕和可选配乐。中间三栏为传统粗剪工具。')
+        self.logline=QLabel('草稿引用原录像，请勿移动素材。请确认草稿目录与剪映设置一致，导出后重新打开剪映查看。')
         v.addWidget(self.logline)
         self.dest=QPushButton('输出到  '+self.folder.name);self.dest.clicked.connect(self.folderpick)
         self.export=btn('导出原声粗剪',self.render,True)
@@ -114,13 +142,20 @@ class Studio(QMainWindow):
     def initial_frame(self):
         if self.idx>=0 and not self.player.isPlaying():self.showclip(self.idx)
     def msg(self,s):QMessageBox.information(self,'CHI 直播切片',str(s))
+    def folder_mode(self,checked=False,path=None):
+        from folder_ui import FolderWindow
+        path=path or QFileDialog.getExistingDirectory(self,'选择拍摄文件夹（包含子文件夹）')
+        if path:FolderWindow(self,Path(path)).exec()
     def pick(self):
         f,_=QFileDialog.getOpenFileName(self,'导入直播录像','','直播录像 (*.mp4 *.mov *.mkv *.flv *.ts *.m4v *.avi)')
         if f:self.load(Path(f))
     def dragEnterEvent(self,e):
         if not self.busy and e.mimeData().hasUrls():e.acceptProposedAction()
     def dropEvent(self,e):
-        if not self.busy:self.load(Path(e.mimeData().urls()[0].toLocalFile()))
+        if self.busy:return
+        path=Path(e.mimeData().urls()[0].toLocalFile())
+        if path.is_dir():self.folder_mode(path=path)
+        else:self.load(path)
     def load(self,v):
         if not v.is_file() or v.suffix.lower() not in '.mp4 .mov .mkv .flv .ts .m4v .avi'.split():return self.msg('请选择本地录像文件')
         if self.data:self.persist()
@@ -134,9 +169,40 @@ class Studio(QMainWindow):
         self.count.setText('01    商品候选');self.lock(False)
         self.logline.setText('点击截图选品。已有选品页时直接粘贴编号即可。')
         if (self.p/'candidates.json').exists():self.restore()
+    def merge_drafts(self):
+        from timelines import combine
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox
+        folder=QFileDialog.getExistingDirectory(self,'选择含多条 CHI 原始草稿的文件夹',str(self.folder))
+        if not folder:return
+        sources=sorted(p for p in Path(folder).glob('CHI-*') if (p/'draft_content.json').is_file() and not (p/'Timelines').exists())
+        if len(sources)<2:return self.msg('请选含至少两条 CHI 原始草稿的目录，例如「分条备份」。')
+        dialog=QDialog(self);dialog.setWindowTitle('选择要合并的时间线')
+        layout=QVBoxLayout(dialog)
+        title=QLineEdit(Path(folder).parent.name)
+        layout.addWidget(QLabel('工程名称'));layout.addWidget(title)
+        picks=QListWidget()
+        for p in sources:picks.addItem(item(p.name,True))
+        layout.addWidget(picks)
+        buttons=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons);dialog.resize(540,360)
+        if not dialog.exec():return
+        root=Path(self.draft_dir.text().strip() or folder)
+        try:
+            project=combine([p for i,p in enumerate(sources) if checked(picks.item(i))],root,title.text().strip() or '合并')
+        except Exception as exc:return self.msg(str(exc))
+        self.msg('已新建多时间线工程，原草稿保留。\n'+str(project))
+    def choose_draft(self):
+        folder=QFileDialog.getExistingDirectory(self,'选择剪映设置中显示的草稿保存目录',self.draft_dir.text())
+        if folder:self.draft_dir.setText(folder)
     def lock(self,b):
+        self.formats.setEnabled(not b)
+        self.substyle.setEnabled(not b)
+        self.points.setEnabled(not b and self.substyle.currentText()!='原版')
+        for control in [self.multi,self.merge_btn,self.with_title,self.draft_dir,self.choose_dir]:
+            control.setEnabled(not b and self.formats.currentData()!='mp4')
         self.busy=b
-        for w in [self.open,self.auto,self.dest,self.list,self.title,self.words]:w.setEnabled(not b)
+        for w in [self.folder_btn,self.open,self.auto,self.dest,self.list,self.title,self.words]:w.setEnabled(not b)
         self.scan.setEnabled(not b and self.v is not None)
         self.scan.setText('重新粗剪' if self.data else '传统粗剪')
         for control in [self.codes,self.catalog_btn,self.finish_btn,self.fix_btn]:
@@ -163,6 +229,19 @@ class Studio(QMainWindow):
         self.latest=self.folder/(self.v.stem[:42]+'_'+self.p.name[:8])/('精剪_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
         self.run('finish',self.latest,self.codes.text().strip())
     def run(self,mode,*args):
+        if mode in ('finish','review','export'):
+            args+=('--format',self.formats.currentData())
+            if self.substyle.currentText()!='原版':
+                args+=('--style',self.substyle.currentText())
+                if self.points.isChecked():args+=('--points',)
+            if self.formats.currentData()!='mp4':
+                folder=self.draft_dir.text().strip()
+                if folder and not Path(folder).is_dir():return self.msg('草稿目录不存在，请重新选择或清空。')
+                self.prefs.parent.mkdir(exist_ok=True)
+                save(self.prefs,dict(directory=folder))
+                if folder:args+=('--draft-dir',folder)
+                if self.multi.isChecked():args+=('--multi',)
+                if self.with_title.isChecked():args+=('--title',)
         self.halt();self.mode=mode;self.logtext='';self.lock(True)
         self.logline.setText('本地分析中…' if mode=='scan' else '正在准备导出…')
         script='direct.py' if mode in ('page','finish','review') else 'jobs.py'
@@ -356,5 +435,8 @@ QLineEdit {padding:8px} QProgressBar {border:none;background:#e0e9ec} QProgressB
 if __name__=='__main__':
     app=QApplication(sys.argv);app.setApplicationName("CHI 直播切片");app.setStyle('Fusion');app.setStyleSheet(STYLE)
     gui=Studio();gui.show()
-    if len(sys.argv)>1:gui.load(Path(sys.argv[1]))
+    if len(sys.argv)>1:
+        path=Path(sys.argv[1])
+        if path.is_dir():gui.folder_mode(path=path)
+        else:gui.load(path)
     sys.exit(app.exec())

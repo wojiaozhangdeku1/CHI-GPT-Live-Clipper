@@ -4,3 +4,5 @@ PySide6==6.9.3
 sherpa-onnx==2.0.4
 sherpa-onnx-core==2.0.4
 lzfse==0.4.2.post1
+
+pyJianYingDraft==0.3.1

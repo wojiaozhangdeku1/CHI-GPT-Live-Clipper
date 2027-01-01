@@ -1,5 +1,7 @@
 """Pick by ID, transcribe only selected windows and export on this PC."""
 from catalog import *
+import timelines
+from jianying import options, export_draft
 from engine import call
 from select_clips import CHAT, INFO, PRICE, PRODUCT, WEAR, clean
 import shutil, sys, math, json, difflib, tempfile
@@ -43,6 +45,8 @@ def prepare(v,data,items):
 # Only descriptive speech can enter a finished clip. Never pad with rejected audio.
 SELL=re.compile(r'满减|立省|返利|降了|免单|秒杀|半折|打折|特惠|抵用|补差|库存|满送|加购|省钱|优惠|便宜|打包|补贴|划算|打骨折|尾款|预售|福利|实付|一折|限时|秒掉|包邮|包运|抢购|促销|直降|到手|领券|随单|不贵|白菜|标错|清仓|便宜|亏本|买|卖|拍|到手|库存|工费|补货|售罄|不贵|米粒价|单子|这一单|几单|一单|多少|报名|购物|抢|礼品|满赠|加赠|赠品|出单|安排|回购|便[宜意]|实惠|折扣|打骨|返场|标的|小[百千]|中[百千]|大[百千]|[折卷券]|三位数|四位数|五位数|下方|刷新|姐妹|宝宝|宝贝|解说|点单|直播|弹一下|后台|等等|等会|过掉|最后一|点关注|好不好|是不是|我找|这一个啊|这个呢|送给|刷屏|扣一|小黄车|福利|性价比|没了|开了个|只要|才要|才给|清货|返现|低至|套餐|[¥￥$]|刀乐')
 def unsafe(t):
+    # Exempt a classifier only when a stone or a worn item is explicit.
+    t=re.sub(r'每一块(?=(?:的)?(?:宝石|玉料|玉石|玛瑙))|(?<=胸口的)这一块(?=呢|就是|是)', '这件', t)
     # Remove only unambiguous material and size expressions before testing numeric offers.
     x=re.sub(r'(?i)(?<!\d)(?:s?925(?=银|純银|纯银)|18k|24k|(?:\d+(?:\.\d+)?)(?:克拉|毫米|厘米|圈口|颗|珠|圈))','材质',t)
     x=re.sub(r'\s+','',x)
@@ -132,7 +136,7 @@ def subtitles(lines,srt,ass):
     if not (PRESET/'fonts/Heavy.otf').is_file():
         header=header.replace('Source Han Sans CN Heavy','Microsoft YaHei').replace('&H500D0909,0,','&H500D0909,-1,')
     styles=[line.split(',,0,0,0,,')[1].split('}')[0]+'}' for line in template.splitlines() if line.startswith('Dialogue:')][:2]
-    body=[];plain=[];clock=0
+    body=[];plain=[];clock=0;captions=[]
     for start,duration,t in lines:
         bits=pieces(re.sub(r'[{}\\\r\n]','',t))
         size=sum(map(len,bits))
@@ -143,11 +147,14 @@ def subtitles(lines,srt,ass):
             for z,fmt in enumerate(styles):
                 body.append(f'Dialogue: {z},0:00:{pos:05.2f},0:00:{end:05.2f},Main,,0,0,0,,{fmt}{bit}\n')
             plain.append(f'{len(plain)+1}\n00:00:{pos:06.3f} --> 00:00:{end:06.3f}\n{bit}\n\n'.replace('.',',',2))
+            captions.append((pos,end,bit))
             pos=end
         clock+=duration
     if not plain or len(styles)!=2:raise ValueError('缺少字幕或字体样式')
     ass.write_text(header+''.join(body),encoding='utf8')
     srt.write_text(''.join(plain),encoding='utf-8-sig')
+
+    return captions
 
 def loudness(args,pcm=None):
     r=sp.run(['ffmpeg','-nostdin','-hide_banner',*args,'-vn','-af','ebur128=peak=true','-f','null','-'],input=pcm,stderr=sp.PIPE,creationflags=sp.CREATE_NO_WINDOW)
@@ -155,7 +162,8 @@ def loudness(args,pcm=None):
     if r.returncode:raise RuntimeError(logtext[-400:])
     return tuple(float(re.findall(p,logtext)[-1]) for p in (r'I:\s+(-?[\d.]+) LUFS',r'Peak:\s+(-?[\d.]+) dBFS'))
 
-def render(v,plan,out,rate):
+def render(v,plan,out,rate,opts=None):
+    opts=opts or options([])[0]
     name=f"{plan['id']:03d}-"+re.sub(r'[\\/:*?"<>|]','_',plan['name'])[:45]
     cmd=['ffmpeg','-nostdin','-y','-v','error']
     graph=[];lines=[];voice=[]
@@ -164,13 +172,29 @@ def render(v,plan,out,rate):
         first=round(a*rate);frames=round(b*rate)-first
         start=first/rate;dur=frames/rate
         if frames<1:raise ValueError('无效切点')
-        if t:voice.append(sound(v,start,start+dur))
+        if t and opts.format!="draft":voice.append(sound(v,start,start+dur))
         lines.append((start,dur,t))
         cmd+=['-threads','2','-ss',str(start),'-t',str(dur+.15),'-i',str(v)]
         graph.extend([f'[{k}:v]fps={rate}:start_time=0,scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1,tpad=stop_mode=clone:stop_duration=0.25,trim=end_frame={frames},setpts=N/{rate}/TB[v{k}]',
             f'[{k}:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=mono,apad,atrim=duration={dur},asetpts=PTS-STARTPTS,volume={int(bool(t))},afade=t=in:d=0.012,afade=t=out:st={dur-.025}:d=0.024[a{k}]'])
     total=sum(d for _,d,_ in lines)
     if not 18<total<59.95:raise ValueError('时长不合规')
+    style=getattr(opts,'style',None)
+    if style:
+        from captions25 import make_caps,highlights,styled_files
+        from speech25 import selected_marks
+        marks=opts.marks if hasattr(opts,'marks') else selected_marks(v,lines)
+        caps,matched=make_caps(lines,marks,style)
+        if not caps:raise ValueError('缺少字幕')
+        plan.update(captions=caps,aligned=matched)
+        points=highlights(caps) if opts.points else []
+        plan['points']=points
+    if opts.format!='mp4':
+        with tempfile.TemporaryDirectory(dir=out) as scratch:
+            captions=caps if style else subtitles(lines,Path(scratch)/'temp.srt',Path(scratch)/'temp.ass')
+        plan['draft']=export_draft(v,out,name,lines,rate,captions,opts,PRESET/'music.mp3')
+        plan['seconds']=round(total,2)
+        if opts.format=='draft':return
     db,_=loudness(['-f','s16le','-ar','16000','-ac','1','-i','-'],np.concatenate(voice).tobytes())
     gain=-18.24-db
     if not -22<gain<32:raise ValueError('口播音量异常')
@@ -188,7 +212,8 @@ def render(v,plan,out,rate):
     with tempfile.TemporaryDirectory(dir=out) as td:
         td=Path(td)
         ass=td/'subtitle.ass';srt=td/'subtitle.srt';tmp=td/'result.mp4'
-        subtitles(lines,srt,ass)
+        if style:styled_files(caps,style,points,srt,ass)
+        else:subtitles(lines,srt,ass)
         # Relative filter paths avoid quoting a Windows drive letter in libass.
 
         (td/'fonts').mkdir()
@@ -230,7 +255,7 @@ def reviewed(v,data,item,path):
         if unsafe(t):raise ValueError('价格复核未通过')
     return dict(id=item['id'],name=row.get('name') or item['name'],cuts=c,flags=[],reviewed=True)
 
-def batch(v,out,ids,review=None):
+def batch(v,out,ids,review=None,opts=None):
     idx=cache(v)/'catalog.json'
     if not idx.exists():raise ValueError('请先生成本场截图选品页')
     data=read(idx)
@@ -242,6 +267,7 @@ def batch(v,out,ids,review=None):
     rate=round(float(Fraction(video['r_frame_rate']))) if video['r_frame_rate']!='0/0' else 30
     if not 20<=rate<=60:rate=30
     out.mkdir(parents=True,exist_ok=False)
+    timelines.prepare(opts,out,len(items))
     report=[];ok=0
     for item in items:
         log('正在精剪',item['id'],item['name'])
@@ -249,7 +275,7 @@ def batch(v,out,ids,review=None):
         try:
             result=reviewed(v,data,item,review) if review else plan(v,data,item)
             if not result['flags']:
-                render(v,result,out,rate);ok+=1
+                render(v,result,out,rate,opts);ok+=1
         except Exception as ex:result['flags'].append(str(ex))
         if result['flags']:
             sub=out/'待复核';sub.mkdir(exist_ok=True)
@@ -258,14 +284,16 @@ def batch(v,out,ids,review=None):
         result.pop('context',None)
         report.append(result)
         save(out/'选句及检查.json',dict(recording=data['recording'],source=str(v),items=report))
-        (out/'处理清单.txt').write_text('\n'.join(f"{x['id']:03}  {x['name']}   "+('待复核  '+' / '.join(x['flags']) if x['flags'] else f"已完成  {x['seconds']} 秒  {x['lufs']} LUFS") for x in report),encoding='utf-8-sig')
+        (out/'处理清单.txt').write_text('\n'.join(f"{x['id']:03}  {x['name']}   "+('待复核  '+' / '.join(x['flags']) if x['flags'] else f"已完成  {x['seconds']} 秒")+ (f"  {x['lufs']} LUFS" if 'lufs' in x else '')+('  草稿 '+x['draft'] if 'draft' in x else '') for x in report),encoding='utf-8-sig')
+    timelines.finish(opts,out,v,[r['draft'] for r in report if r.get('draft')])
     log(f'完成 {ok} 条，待复核 {len(items)-ok} 条。详见处理清单。')
 
 if __name__=='__main__':
     mode,v,out=sys.argv[1:4];v=Path(v).resolve();out=Path(out).resolve()
+    opts,args=options(sys.argv[4:])
     if mode=='page':page(v,out)
-    elif mode=='finish':batch(v,out,' '.join(sys.argv[4:]))
+    elif mode=='finish':batch(v,out,' '.join(args),opts=opts)
     elif mode=='review':
-        path=Path(sys.argv[4])
-        batch(v,out,str(read(path)['id']),path)
+        path=Path(args[0])
+        batch(v,out,str(read(path)['id']),path,opts)
     else:raise ValueError('未知操作')

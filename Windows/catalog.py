@@ -85,7 +85,9 @@ def sound(v,a,b):
         '-i',str(v),'-vn','-af','aresample=16000:async=1:first_pts=0','-ac','1','-f','s16le','-']),'<i2')
 
 def correct(txt):
+    from captions25 import lexicon
     for k,v in vocab().items():txt=txt.replace(k,v)
+    for k,v in lexicon().items():txt=txt.replace(k,v)
     return re.sub('彩金镶嵌(?=的?(?:宝石|水晶|锆石|小花))','彩晶镶嵌',txt) if '彩晶' in txt else txt
 
 @lru_cache(None)
