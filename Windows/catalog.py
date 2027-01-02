@@ -66,11 +66,15 @@ def detect(frames,p):
     if n==0:raise ValueError('未读到画面')
     return shots
 
+def asr_threads():
+    # Leave room for the UI and decoding on small machines.
+    return min(4, max(1, (os.cpu_count() or 2) - 1))
+
 @lru_cache(None)
 def recognizer():
     import sherpa_onnx as so
     return so.OfflineRecognizer.from_sense_voice(str(APP/'model/model.int8.onnx'),
-        str(APP/'model/tokens.txt'),num_threads=4,language='zh',use_itn=True)
+        str(APP/'model/tokens.txt'),num_threads=asr_threads(),language='zh',use_itn=True)
 
 def decode(samples):
     rec=recognizer()

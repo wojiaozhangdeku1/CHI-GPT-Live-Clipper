@@ -54,7 +54,8 @@ class Checks25(unittest.TestCase):
     def test_cached(self):
         from speech25 import transcribe
         with tempfile.TemporaryDirectory() as tmp:
-            with patch('speech25.cache',return_value=Path(tmp)),patch('speech25.inspect_source',return_value={'duration':5}),patch('speech25.fingerprint',return_value='mock'),patch('speech25.sound',return_value=__import__('numpy').zeros(16000)) as sound:
+            local=Path(tmp)/'source';local.mkdir()
+            with patch('speech25.cache',return_value=local),patch('speech25.inspect_source',return_value={'duration':5}),patch('speech25.fingerprint',return_value='mock'),patch('speech25.sound',return_value=__import__('numpy').zeros(16000)) as sound:
                 transcribe(Path('test.mov'))
                 self.assertEqual(transcribe(Path('test.mov'))[1],1)
                 self.assertEqual(sound.call_count,1)

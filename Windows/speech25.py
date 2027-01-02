@@ -4,7 +4,7 @@ import hashlib
 import re
 import math
 import numpy as np
-from catalog import sound,recognizer
+from catalog import sound,recognizer,asr_threads
 from engine import APP, cache, save, read, log, probe
 
 PARA=APP/'model'/'paraformer'
@@ -14,7 +14,7 @@ LEX=APP/'preset'/'口播词库.csv'
 def secondary():
     import sherpa_onnx as so
     return so.OfflineRecognizer.from_paraformer(str(PARA/'model.int8.onnx'),
-            str(PARA/'tokens.txt'),num_threads=4)
+            str(PARA/'tokens.txt'),num_threads=asr_threads())
 
 def fingerprint(paths):
     return hashlib.sha256(str([(p.name,p.stat().st_size,p.stat().st_mtime_ns) for p in paths]).encode()).hexdigest()[:14]
@@ -52,49 +52,134 @@ def inspect_source(v):
     save(p,result)
     return result
 
-def transcribe(v, dual=False):
+def primary_rows(x,start):
+    rows=[]
+    for a,b in segments(x):
+        pad=3200
+        pcm=np.pad(x[a:b].astype('f')/32768,(pad,pad))
+        text,tokens,timestamps=infer(recognizer(),pcm)
+        if not re.search(r'[\w]',text):continue
+        marks=[]
+        for token,ts in zip(tokens,timestamps):
+            if token.startswith('<|'):continue
+            marks.append([round(start+max(a,min(b,a-pad+ts*16000))/16000,3),token.replace('▁','')])
+        rows.append(dict(a=start+a/16000,b=start+b/16000,raw=text,marks=marks))
+    return rows
+
+def needs_review(row):
+    """A heuristic, not a model confidence score."""
+    from catalog import correct
+    t=row['raw']
+    length=max(.01,row['b']-row['a'])
+    return (not row['marks'] or correct(t)!=t or len(t)/length>7.5
+            or bool(re.search(r'\d|[¥￥%]|[零一二三四五六七八九十百千万两]{2,}|价格|到手|优惠|折扣|克拉|足金|纯银|镶嵌|玛瑙|玉石|珍珠|(.{2,6})\1',t)))
+
+def cached_list(path,valid):
+    if path.is_file():
+        try:
+            data=read(path)
+            if isinstance(data,list) and valid(data):return data
+        except (ValueError,OSError,TypeError,KeyError):
+            pass
+    return None
+
+def block_folder(folder,start,pcm):
+    # Bind the decoded PCM to its timeline offset. No video path or project data
+    # is shared, and an exact path hit does not even need to invoke ffmpeg.
+    link=folder/f'pcm26-{start}.json'
+    digest=None
+    if link.is_file():
+        try:digest=read(link)
+        except (OSError,ValueError):pass
+    root=folder.parent/'audio26'
+    if not isinstance(digest,str) or not re.fullmatch('[0-9a-f]{64}',digest) or not (root/digest).is_dir():
+        digest=hashlib.sha256(pcm()).hexdigest()
+        (root/digest).mkdir(exist_ok=True,parents=True)
+        save(link,digest)
+    return root/digest
+
+def disposable_files(root):
+    """Whitelist generated transcript files. Skip project records and links."""
+    if not root.is_dir() or root.resolve()!=root.absolute():return
+    def safe(p):
+        return not p.is_symlink() and not getattr(p,'is_junction',lambda:False)() and p.resolve()==p.absolute()
+    def scan(folder,pattern):
+        for p in folder.iterdir():
+            if p.is_file() and re.fullmatch(pattern,p.name) and safe(p):yield p
+    names=r'asr25b-[0-9a-f]{14}(?:-[0-9a-f]{14})?-\d+(?:\.partial)?\.json'
+    for directory in root.iterdir():
+        if not directory.is_dir() or not safe(directory):continue
+        if re.fullmatch('[0-9a-f]{16}',directory.name):
+            yield from scan(directory,names+r'|pcm26-\d+\.json')
+        elif directory.name=='audio26':
+            for group in directory.iterdir():
+                if group.is_dir() and re.fullmatch('[0-9a-f]{64}',group.name) and safe(group):
+                    yield from scan(group,names)
+
+def transcribe(v, dual=False, stats=None, progress=None):
     meta=inspect_source(v)
     key='asr25b-'+fingerprint([APP/'model'/n for n in ('model.int8.onnx','tokens.txt')])
     if dual:
         if not (PARA/'model.int8.onnx').exists():raise ValueError('未安装复核模型，请运行 prepare_para.py 或选择单模型')
         other=key+'-'+fingerprint([PARA/n for n in ('model.int8.onnx','tokens.txt')])
     folder=cache(v)
-    results=[];hits=0;count=0
-    for start in range(0,math.ceil(meta['duration']),120):
-        p=folder/f'{key}-{start}.json'
-        q=folder/f'{other}-{start}.json' if dual else None
-        count+=1
-        if p.exists() and (not dual or q.exists()):
-            hits+=1
-            rows=read(p)
-        else:
-            x=sound(v,start,min(start+120,meta['duration']))
-            if p.exists():rows=read(p)
-            else:
-                rows=[]
-                for a,b in segments(x):
-                    pad=3200
-                    pcm=np.pad(x[a:b].astype('f')/32768,(pad,pad))
-                    text,tokens,timestamps=infer(recognizer(),pcm)
-                    if not re.search(r'[\w]',text):continue
-                    marks=[]
-                    for token,ts in zip(tokens,timestamps):
-                        if token.startswith('<|'):continue
-                        marks.append([round(start+max(a,min(b,a-pad+ts*16000))/16000,3),token.replace('▁','')])
-                    rows.append(dict(a=start+a/16000,b=start+b/16000,raw=text,marks=marks))
-                save(p,rows)
-            if dual:
-                checks=[]
-                for row in rows:
-                    a,b=[round((row[k]-start)*16000) for k in ('a','b')]
-                    checks.append(infer(secondary(),x[a:b].astype('f')/32768)[0])
-                save(q,checks)
-        if dual:
-            for row,t in zip(rows,read(q),strict=True):row['second']=t
-        results.extend(rows)
-        log(v.name,'识别至',round(min(start+120,meta['duration'])),'秒')
-    return results,hits,count
+    if stats is None:stats={}
+    stats.update(primary_hits=0,segments=0,reviewed=0,review_hits=0,decoded=0)
+    results=[];hits=0
+    starts=range(0,math.ceil(meta['duration']),120)
+    for index,start in enumerate(starts,1):
+        x=None
+        def pcm():
+            nonlocal x
+            if x is None:
+                x=sound(v,start,min(start+120,meta['duration']))
+                stats['decoded']+=1
+            return x
 
+        name=f'{key}-{start}.json'
+        def valid(data):
+            return all(isinstance(r,dict) and isinstance(r['raw'],str) and
+                       isinstance(r['marks'],list) and start<=r['a']<r['b']<=start+120.1 for r in data)
+        # Old 2.5 blocks stay usable without migration or re-decoding.
+        base=folder
+        rows=cached_list(folder/name,valid)
+        if rows is None:
+            base=block_folder(folder,start,pcm)
+            rows=cached_list(base/name,valid)
+        reused=rows is not None
+        if reused:
+            stats['primary_hits']+=1
+        else:
+            rows=primary_rows(pcm(),start)
+            save(base/name,rows)
+        stats['segments']+=len(rows)
+        if dual and rows:
+            q=base/f'{other}-{start}.json'
+            valid_checks=lambda data:len(data)==len(rows) and all(t is None or isinstance(t,str) for t in data)
+            partial=q.with_suffix('.partial.json')
+            checks=cached_list(q,valid_checks) if reused else None
+            if checks is None and reused:checks=cached_list(partial,valid_checks)
+            if checks is None:checks=[None]*len(rows)
+            changed=False
+            for i,row in enumerate(rows):
+                if dual=='smart' and not needs_review(row):continue
+                stats['reviewed']+=1
+                if checks[i] is None:
+                    a,b=[round((row[k]-start)*16000) for k in ('a','b')]
+                    checks[i]=infer(secondary(),pcm()[a:b].astype('f')/32768)[0]
+                    changed=True
+                    save(partial,checks)
+                else:stats['review_hits']+=1
+                row['second']=checks[i]
+            if changed and None not in checks:
+                save(q,checks)
+                partial.unlink(missing_ok=True)
+            reused=reused and not changed
+        hits+=int(reused)
+        results.extend(rows)
+        if progress:progress(index,len(starts),hits)
+        else:log(v.name,'识别至',round(min(start+120,meta['duration'])),'秒')
+    return results,hits,len(starts)
 
 
 def selected_marks(video,lines):

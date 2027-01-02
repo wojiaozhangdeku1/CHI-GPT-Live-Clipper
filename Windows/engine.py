@@ -11,9 +11,13 @@ def call(cmd):
 def probe(v):
     return json.loads(call(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(v)]))
 def save(p,data):
-    tmp=p.with_suffix('.tmp')
-    tmp.write_text(json.dumps(data,ensure_ascii=False,indent=1),encoding='utf8')
-    tmp.replace(p)
+    from uuid import uuid4
+    tmp=p.with_name(p.name+'.'+uuid4().hex+'.tmp')
+    try:
+        tmp.write_text(json.dumps(data,ensure_ascii=False,indent=1),encoding='utf8')
+        tmp.replace(p)
+    finally:
+        tmp.unlink(missing_ok=True)
 def read(p): return json.loads(p.read_text(encoding='utf8'))
 def cache(v):
     k=hashlib.sha256(f'{v.resolve()}-{v.stat().st_size}-{v.stat().st_mtime_ns}'.encode()).hexdigest()[:16]

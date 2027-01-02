@@ -134,16 +134,17 @@ def candidates(rows):
 def marks_for(rows):
     return [m for row in rows for m in row['marks']]
 
-def project_item(v,i,dual):
+def project_item(v,i,dual,progress=None):
     started=time.monotonic()
     data=inspect_source(v)
-    raw,hits,count=transcribe(v,dual)
+    stats={}
+    raw,hits,count=transcribe(v,dual,stats,progress)
     rows=candidates(raw)
     if not rows:raise ValueError('没有识别到口播')
     keywords=[m.group() for row in rows for m in SELLING.finditer(row['text'])]
     label=next((k for k in keywords if len(k)>=3),v.stem)
     return dict(id=i,source=str(v),recording=cache(v).name,name=label,rows=rows,marks=marks_for(raw),
-        hits=hits,blocks=count,seconds=round(time.monotonic()-started,2),dual=dual,**data)
+        hits=hits,blocks=count,usage=stats,seconds=round(time.monotonic()-started,2),dual=dual,**data)
 
 def picture(v,duration):
     p=cache(v)/'contact25.jpg'
@@ -166,6 +167,72 @@ def summary(project,out,photos=True):
     (out/'精简选句.txt').write_text('\n\n'.join(compact),encoding='utf-8-sig')
     if photos:
         (out/'口播选片.html').write_text('<!doctype html><meta charset=utf-8><title>CHI · 口播选片</title><style>body{font:16px/1.65 Microsoft YaHei;background:#f3f6f5;color:#193a36;margin:4%}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:20px}article{background:white;padding:18px;border-radius:14px}img{height:230px;max-width:100%;object-fit:contain}h2{font-size:17px}</style><h1>口播选片</h1>按编号在 CHI 文件夹工作台勾选原片，查看全部口播及识别差异。<main>'+''.join(cards)+'</main>',encoding='utf8')
+
+def review_text(project):
+    """Keep line numbers and review flags, without source paths."""
+    sections=[]
+    for item in project:
+        lines=[]
+        for i,r in enumerate(item['rows'],1):
+            if not r['on']:continue
+            mark='?' if r['check'] or r['why'] else ''
+            lines.append(f"{i:03}{mark} {r['text']}")
+        if lines:sections.append(f"{item['id']:03} {item['name']}\n"+'\n'.join(lines))
+    return '\n\n'.join(sections)
+
+def usage_report(items,elapsed):
+    lines=[]
+    for item in items:
+        s=item['usage']
+        mode={True:'全量复核',False:'单模型','smart':'按需复核'}[item['dual']]
+        lines.append(f"{item['id']:03}  {Path(item['source']).name}  {mode}  {item['seconds']:.1f} 秒  "
+                     f"主模型命中 {s['primary_hits']}/{item['blocks']} 块  "
+                     f"复核 {s['reviewed']}/{s['segments']} 段，复用 {s['review_hits']} 段")
+    total=sum(i['blocks'] for i in items)
+    hits=sum(i['hits'] for i in items)
+    reviews=sum(i['usage']['reviewed']-i['usage']['review_hits'] for i in items)
+    return '\n'.join([f'成功 {len(items)} 条 · 用时 {elapsed:.1f} 秒 · 完整复用 {hits}/{total} 块 · 新复核 {reviews} 段',
+                      '软件本地分析，云端调用 0 次。手动在聊天中提交的内容另计。','',*lines])
+
+class Paused(Exception):
+    pass
+
+def analyze_batch(request,out):
+    out.mkdir(exist_ok=True,parents=True)
+    items=[];errors=[]
+    sources=request['sources']
+    started=time.monotonic()
+    stop=out/'暂停分析.flag'
+    paused=False
+    # Keep the previous analysis available if the new job is paused early.
+    for ix,(i,s) in enumerate(sources,1):
+        def progress(n,total,hits):
+            done=ix-1+n/total
+            elapsed=time.monotonic()-started
+            wait=round(elapsed*(len(sources)-done)/done)
+            eta=f' · 预计还需 {wait} 秒' if done<len(sources) else ''
+            log(f'进度 {int(99*done/len(sources))}% · 第 {ix}/{len(sources)} 条 · 缓存 {hits}/{n} 块{eta}')
+            if n<total and stop.exists():raise Paused
+        if stop.exists():
+            paused=True;break
+        log(f"{ix}/{len(sources)}",Path(s).name)
+        try:
+            item=project_item(Path(s),i,request['dual'],progress)
+            items.append(item)
+        except Paused:
+            paused=True;break
+        except Exception as e:
+            errors.append(f'{s} {e}');log('跳过',errors[-1])
+    (out/'分析错误.txt').write_text('\n'.join(errors),encoding='utf-8-sig')
+    if items:
+        save(out/'分析.json',items)
+        summary(items,out)
+    if not items and not paused:raise ValueError('未获得口播，详见分析错误.txt')
+    if request.get('receipt'):
+        save(out/'本次分析.json',dict(job=request['receipt'],sources=[i['source'] for i in items],paused=paused))
+    report=usage_report(items,time.monotonic()-started)
+    (out/'运行统计.txt').write_text(report,encoding='utf-8-sig')
+    log('已暂停，点「继续未完成」复用进度' if paused else report.splitlines()[0])
 
 def checked_cuts(item):
     cuts=[]
@@ -223,17 +290,4 @@ if __name__=='__main__':
         opts=options(request['args'])[0]
         export_project(request['items'],out,opts,request['title'])
     else:
-        out.mkdir(exist_ok=True,parents=True)
-        items=[];errors=[]
-        for ix,(i,s) in enumerate(request['sources'],1):
-            log(f"{ix}/{len(request['sources'])}",s)
-            try:
-                item=project_item(Path(s),i,request['dual'])
-                items.append(item)
-                save(out/'分析.json',items)
-            except Exception as e:
-                errors.append(f'{s} {e}');log('跳过',errors[-1])
-        (out/'分析错误.txt').write_text('\n'.join(errors),encoding='utf-8-sig')
-        if not items:raise ValueError('未获得口播，详见分析错误.txt')
-        summary(items,out)
-        log('分析完成',len(items),'跳过',len(errors))
+        analyze_batch(request,out)

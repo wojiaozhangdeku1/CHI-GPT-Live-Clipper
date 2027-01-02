@@ -27,12 +27,12 @@ def item(text,on):
 class Studio(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('CHI 直播切片 2.5')
+        self.setWindowTitle('CHI 直播切片 2.5.1')
         self.resize(1210,790);self.setMinimumSize(970,615)
         self.setAcceptDrops(True)
         w=QWidget();self.setCentralWidget(w);v=QVBoxLayout(w)
         v.setContentsMargins(18,15,18,15);v.setSpacing(11)
-        h=QLabel('CHI 直播切片 2.5');h.setObjectName('title')
+        h=QLabel('CHI 直播切片 2.5.1');h.setObjectName('title')
         self.status=QLabel('拖入拍摄文件夹或单条录像')
         self.open=btn('导入录像',self.pick)
         self.scan=btn('传统粗剪',self.start)
