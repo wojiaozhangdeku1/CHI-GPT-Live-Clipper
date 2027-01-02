@@ -70,7 +70,8 @@ class Studio(QMainWindow):
         line(v,QLabel('导出格式'),self.formats,self.multi,self.with_title,self.draft_dir,self.choose_dir,self.merge_btn)
         from captions25 import STYLES
         self.substyle=QComboBox();self.substyle.addItems([*STYLES,'原版'])
-        self.points=QCheckBox('独立卖点');self.points.setChecked(True)
+        self.points=QCheckBox('顶部卖点')
+        self.points.setToolTip('默认关闭。勾选后在画面上方额外显示商品关键词，不影响底部口播字幕。')
         self.substyle.currentTextChanged.connect(lambda s:self.points.setEnabled(s!='原版' and not self.busy))
         line(v,QLabel('单条字幕'),self.substyle,self.points,QLabel('精剪可选样式，原声粗剪仅在草稿中加字幕。'),None)
         self.bar=QProgressBar();self.bar.setMaximumHeight(4);self.bar.setTextVisible(False)
